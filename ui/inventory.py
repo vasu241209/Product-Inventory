@@ -118,22 +118,33 @@ def _dialog_adjust_stock(product: dict, actor: str) -> None:
     min_val = 0 if mtype == "ADJUSTMENT" else 1
     default_val = cur_qty if mtype == "ADJUSTMENT" else 1
 
-    with st.form(f"dlg_adj_{pid}"):
-        amt = st.number_input("Quantity", min_value=min_val, step=1, value=default_val)
-        reason = st.text_input("Reason / Reference", placeholder="e.g. PO-1024, Sale #44, Cycle count")
-        preview = cur_qty + int(amt) if mtype == "STOCK_IN" else (cur_qty - int(amt) if mtype == "STOCK_OUT" else int(amt))
-        if preview < 0:
-            st.warning(f"Resulting stock cannot be negative ({preview} {unit}).")
+    amt = st.number_input(
+        "Quantity",
+        min_value=min_val,
+        step=1,
+        value=default_val,
+        key=f"dlg_adj_qty_{pid}_{mtype}",
+    )
+    reason = st.text_input(
+        "Reason / Reference",
+        placeholder="e.g. PO-1024, Sale #44, Cycle count",
+        key=f"dlg_adj_reason_{pid}_{mtype}",
+    )
+    preview = cur_qty + int(amt) if mtype == "STOCK_IN" else (cur_qty - int(amt) if mtype == "STOCK_OUT" else int(amt))
+    invalid_stock = preview < 0
+    if invalid_stock:
+        st.warning(f"Resulting stock cannot be negative ({preview} {unit}).")
+    else:
+        delta = preview - cur_qty
+        st.caption(f"Preview: **{cur_qty}** → **{preview} {unit}** (`{delta:+d}`)")
+    if st.button("Apply Stock Update", type="primary", width="stretch", disabled=invalid_stock):
+        ok, msg = db.adjust_stock(pid, mtype, int(amt), reason=reason, performed_by=actor)
+        if ok:
+            common.clear_data_cache()
+            common.set_flash("success", msg)
+            st.rerun()
         else:
-            st.caption(f"Preview: **{cur_qty}** → **{preview} {unit}**")
-        if st.form_submit_button("Apply Stock Update", type="primary", width="stretch"):
-            ok, msg = db.adjust_stock(pid, mtype, int(amt), reason=reason, performed_by=actor)
-            if ok:
-                common.clear_data_cache()
-                common.set_flash("success", msg)
-                st.rerun()
-            else:
-                st.error(msg)
+            st.error(msg)
 
 
 @st.dialog("Confirm Product Deletion")

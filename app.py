@@ -55,7 +55,9 @@ def _load_categories() -> list[str]:
 
 def main() -> None:
     _ensure_db_ready()
-    common.inject_styles()
+    if "theme_mode" not in st.session_state:
+        st.session_state["theme_mode"] = "light"
+    common.inject_styles(st.session_state["theme_mode"])
 
     if not st.session_state.get("logged_in"):
         storage.try_restore_session()
@@ -122,6 +124,16 @@ def main() -> None:
         )
 
         st.divider()
+        dark_on = st.toggle(
+            "🌙 Dark mode" if st.session_state["theme_mode"] == "dark" else "☀️ Light mode",
+            value=(st.session_state["theme_mode"] == "dark"),
+            key="_theme_toggle",
+        )
+        new_mode = "dark" if dark_on else "light"
+        if new_mode != st.session_state["theme_mode"]:
+            st.session_state["theme_mode"] = new_mode
+            st.rerun()
+
         col_r, col_l = st.columns(2)
         with col_r:
             if st.button("🔄 Refresh", width="stretch"):

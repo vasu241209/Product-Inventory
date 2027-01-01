@@ -84,50 +84,56 @@ def render_movements_page(df: pd.DataFrame) -> None:
 
             selected = options[selected_label]
             mtype = ACTION_MAP[action_label]
+            pid = int(selected.id)
             current_qty = int(selected.quantity)
             unit = selected.unit
+            nonce = st.session_state.get("_mv_nonce", 0)
 
-            with st.form("stock_movement_form"):
-                m1, m2 = st.columns([1, 2])
-                with m1:
-                    min_val = 0 if mtype == "ADJUSTMENT" else 1
-                    default_val = current_qty if mtype == "ADJUSTMENT" else 1
-                    amount = st.number_input(
-                        "New Exact Quantity" if mtype == "ADJUSTMENT" else f"Quantity ({unit})",
-                        min_value=min_val,
-                        step=1,
-                        value=default_val,
-                    )
-                with m2:
-                    reason = st.text_input(
-                        "Reason / Reference",
-                        placeholder="e.g. PO-2026-014, Invoice #882, Physical count correction",
-                    )
-
-                preview_qty = (
-                    current_qty + int(amount)
-                    if mtype == "STOCK_IN"
-                    else (current_qty - int(amount) if mtype == "STOCK_OUT" else int(amount))
+            m1, m2 = st.columns([1, 2])
+            with m1:
+                min_val = 0 if mtype == "ADJUSTMENT" else 1
+                default_val = current_qty if mtype == "ADJUSTMENT" else 1
+                amount = st.number_input(
+                    "New Exact Quantity" if mtype == "ADJUSTMENT" else f"Quantity ({unit})",
+                    min_value=min_val,
+                    step=1,
+                    value=default_val,
+                    key=f"mv_qty_{pid}_{mtype}_{nonce}",
                 )
-                if preview_qty < 0:
-                    st.warning(f"Resulting stock would be negative ({preview_qty} {unit}). Reduce quantity.")
-                else:
-                    st.caption(f"Preview: **{current_qty}** → **{preview_qty} {unit}**")
+            with m2:
+                reason = st.text_input(
+                    "Reason / Reference",
+                    placeholder="e.g. PO-2026-014, Invoice #882, Physical count correction",
+                    key=f"mv_reason_{pid}_{mtype}_{nonce}",
+                )
 
-                if st.form_submit_button("Record Movement", type="primary"):
-                    ok, msg = db.adjust_stock(
-                        int(selected.id),
-                        mtype,
-                        int(amount),
-                        reason=reason,
-                        performed_by=actor,
-                    )
-                    if ok:
-                        common.clear_data_cache()
-                        common.set_flash("success", msg)
-                        st.rerun()
-                    else:
-                        st.error(msg)
+            preview_qty = (
+                current_qty + int(amount)
+                if mtype == "STOCK_IN"
+                else (current_qty - int(amount) if mtype == "STOCK_OUT" else int(amount))
+            )
+            invalid_stock = preview_qty < 0
+            if invalid_stock:
+                st.warning(f"Resulting stock would be negative ({preview_qty} {unit}). Reduce quantity.")
+            else:
+                delta = preview_qty - current_qty
+                st.caption(f"Preview: **{current_qty}** → **{preview_qty} {unit}** (`{delta:+d}`)")
+
+            if st.button("Record Movement", type="primary", disabled=invalid_stock):
+                ok, msg = db.adjust_stock(
+                    pid,
+                    mtype,
+                    int(amount),
+                    reason=reason,
+                    performed_by=actor,
+                )
+                if ok:
+                    st.session_state["_mv_nonce"] = nonce + 1
+                    common.clear_data_cache()
+                    common.set_flash("success", msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
 
     st.write("")
     st.subheader("Movement History")

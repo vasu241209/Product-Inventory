@@ -244,9 +244,153 @@ APP_CSS = """
 """
 
 
-def inject_styles() -> None:
-    """Inject clean, modern SaaS styling."""
-    st.markdown(APP_CSS, unsafe_allow_html=True)
+def get_theme_mode() -> str:
+    """Return active UI theme mode ('light' or 'dark')."""
+    return st.session_state.get("theme_mode", "light")
+
+
+def inject_styles(theme_mode: str | None = None) -> None:
+    """Inject clean, modern SaaS styling with explicit Light/Dark theme override."""
+    mode = theme_mode or get_theme_mode()
+    if mode == "dark":
+        theme_vars = """
+        :root, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
+            --sf-bg: #0f172a;
+            --sf-surface: #1e293b;
+            --sf-text: #f1f5f9;
+            --sf-muted: #94a3b8;
+            --sf-border: rgba(148, 163, 184, 0.22);
+            --sf-input-bg: #0f172a;
+            color-scheme: dark;
+        }
+        [data-testid="stAppViewContainer"],
+        [data-testid="stApp"],
+        [data-testid="stHeader"] {
+            background-color: var(--sf-bg) !important;
+            color: var(--sf-text) !important;
+        }
+        section[data-testid="stSidebar"] {
+            background-color: #111827 !important;
+            border-right: 1px solid var(--sf-border) !important;
+        }
+        [data-testid="stMarkdownContainer"] p,
+        [data-testid="stMarkdownContainer"] li,
+        [data-testid="stMarkdownContainer"] span,
+        label, .stCaption, [data-testid="stCaptionContainer"] {
+            color: var(--sf-text) !important;
+        }
+        /* Expanders (e.g. Reorder Alerts) */
+        [data-testid="stExpander"],
+        [data-testid="stExpander"] > details {
+            background-color: var(--sf-surface) !important;
+            border: 1px solid var(--sf-border) !important;
+            border-radius: 12px !important;
+        }
+        [data-testid="stExpander"] summary,
+        [data-testid="stExpander"] summary:hover,
+        [data-testid="stExpander"] summary p,
+        [data-testid="stExpander"] summary span,
+        [data-testid="stExpander"] summary svg {
+            background-color: var(--sf-surface) !important;
+            color: var(--sf-text) !important;
+            fill: var(--sf-text) !important;
+        }
+        [data-testid="stExpanderDetails"] {
+            background-color: var(--sf-surface) !important;
+            border-top: 1px solid var(--sf-border) !important;
+        }
+        /* Modal dialogs & dropdown popovers */
+        div[role="dialog"],
+        div[data-baseweb="popover"],
+        div[data-baseweb="menu"],
+        ul[role="listbox"] {
+            background-color: var(--sf-surface) !important;
+            color: var(--sf-text) !important;
+            border-color: var(--sf-border) !important;
+        }
+        li[role="option"] {
+            background-color: var(--sf-surface) !important;
+            color: var(--sf-text) !important;
+        }
+        li[role="option"]:hover,
+        li[role="option"][aria-selected="true"] {
+            background-color: rgba(59, 130, 246, 0.20) !important;
+        }
+        /* Inputs & number steppers */
+        input, textarea, div[data-baseweb="select"] > div, div[data-baseweb="input"] > div {
+            background-color: var(--sf-input-bg) !important;
+            color: var(--sf-text) !important;
+            border-color: var(--sf-border) !important;
+        }
+        [data-testid="stNumberInput"] button {
+            background-color: var(--sf-surface) !important;
+            color: var(--sf-text) !important;
+            border-color: var(--sf-border) !important;
+        }
+        /* DataFrame wrapper tint in dark mode */
+        [data-testid="stDataFrame"] {
+            filter: invert(0.90) hue-rotate(180deg);
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        .stButton > button:not([kind="primary"]),
+        .stDownloadButton > button {
+            background-color: var(--sf-surface) !important;
+            color: var(--sf-text) !important;
+            border-color: var(--sf-border) !important;
+        }
+        .stTabs [data-baseweb="tab"] {
+            color: var(--sf-muted) !important;
+        }
+        .stTabs [aria-selected="true"] {
+            color: #60a5fa !important;
+        }
+        """
+    else:
+        theme_vars = """
+        :root, [data-testid="stAppViewContainer"], [data-testid="stApp"] {
+            --sf-bg: #f8fafc;
+            --sf-surface: #ffffff;
+            --sf-text: #0f172a;
+            --sf-muted: #64748b;
+            --sf-border: #e2e8f0;
+            --sf-input-bg: #ffffff;
+            color-scheme: light;
+        }
+        [data-testid="stAppViewContainer"],
+        [data-testid="stApp"],
+        [data-testid="stHeader"] {
+            background-color: var(--sf-bg) !important;
+            color: var(--sf-text) !important;
+        }
+        section[data-testid="stSidebar"] {
+            background-color: var(--sf-surface) !important;
+            border-right: 1px solid var(--sf-border) !important;
+        }
+        [data-testid="stMarkdownContainer"] p,
+        [data-testid="stMarkdownContainer"] li,
+        label {
+            color: var(--sf-text) !important;
+        }
+        input, textarea, div[data-baseweb="select"] > div, div[data-baseweb="input"] > div {
+            background-color: var(--sf-input-bg) !important;
+            color: var(--sf-text) !important;
+            border-color: var(--sf-border) !important;
+        }
+        .stButton > button:not([kind="primary"]),
+        .stDownloadButton > button {
+            background-color: var(--sf-surface) !important;
+            color: var(--sf-text) !important;
+            border-color: var(--sf-border) !important;
+        }
+        """
+
+    # Override legacy var references in APP_CSS so every card/header follows active theme
+    css = (
+        APP_CSS.replace("var(--secondary-background-color)", "var(--sf-surface)")
+        .replace("var(--text-color)", "var(--sf-text)")
+    )
+    st.markdown(f"<style>{theme_vars}</style>{css}", unsafe_allow_html=True)
 
 
 def set_flash(level: str, message: str) -> None:
@@ -358,6 +502,8 @@ def is_admin() -> bool:
 
 
 def clear_session() -> None:
-    """Clear all authentication and page state on logout."""
+    """Clear authentication and page state on logout while preserving UI theme preference."""
+    saved_theme = st.session_state.get("theme_mode", "light")
     for key in list(st.session_state.keys()):
         del st.session_state[key]
+    st.session_state["theme_mode"] = saved_theme
