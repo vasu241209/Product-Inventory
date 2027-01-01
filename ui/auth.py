@@ -6,7 +6,7 @@ import streamlit as st
 
 import db
 import utils
-from ui import common
+from ui import common, storage
 
 
 def render_auth_page() -> None:
@@ -35,7 +35,7 @@ def render_auth_page() -> None:
                 username = st.text_input("Username", placeholder="Enter your username")
                 password = st.text_input("Password", type="password", placeholder="Enter your password")
                 remember = st.checkbox(
-                    f"Keep session active for {db.SESSION_REMEMBER_DAYS} days (otherwise {db.SESSION_DEFAULT_MINUTES} min)",
+                    f"Keep me signed in for {db.SESSION_REMEMBER_DAYS} days (default: 3 hours)",
                     value=False,
                 )
                 submitted = st.form_submit_button("Sign In", type="primary", width="stretch")
@@ -52,6 +52,13 @@ def render_auth_page() -> None:
                         st.session_state["logged_in"] = True
                         st.session_state["user"] = user_info
                         st.session_state["session_token"] = token
+                        st.session_state.pop("_skip_ls_restore", None)
+                        max_age = (
+                            db.SESSION_REMEMBER_DAYS * 86400
+                            if remember
+                            else db.SESSION_DEFAULT_MINUTES * 60
+                        )
+                        storage.queue_save(token, expires_at, max_age)
                         common.set_flash("success", f"Welcome back, {user_info['full_name']}!")
                         st.rerun()
                     else:
@@ -77,9 +84,3 @@ def render_auth_page() -> None:
                         st.success(msg)
                     else:
                         st.error(msg)
-
-        st.caption(
-            "🔒 **Security:** Passwords are never stored in plain text — they are protected with "
-            "salted **bcrypt (cost 12)** one-way hashing. Session tokens are stored hashed in SQLite, "
-            "lock out after 5 failed attempts, and revoke instantly on logout or password change."
-        )

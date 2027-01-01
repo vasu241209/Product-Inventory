@@ -6,7 +6,7 @@ import streamlit as st
 
 import db
 import utils
-from ui import common
+from ui import common, storage
 
 
 @st.dialog("Create Team Account")
@@ -126,10 +126,11 @@ def render_account_page() -> None:
                 else:
                     ok, msg = db.change_password(uid, cur_pw, new_pw)
                     if ok:
-                        # Issue a fresh session token for this browser
+                        # Issue a fresh session token for this browser & update localStorage
                         new_tok, exp = db.create_session_token(uid, remember=False, device_label="Web Browser")
                         st.session_state["session_token"] = new_tok
                         st.session_state["user"]["session_expires_at"] = exp
+                        storage.queue_save(new_tok, exp, db.SESSION_DEFAULT_MINUTES * 60)
                         common.set_flash("success", msg)
                         st.rerun()
                     else:

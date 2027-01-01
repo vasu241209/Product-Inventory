@@ -16,6 +16,7 @@ from ui import (
     inventory,
     movements,
     products,
+    storage,
 )
 
 st.set_page_config(
@@ -57,6 +58,8 @@ def main() -> None:
     common.inject_styles()
 
     if not st.session_state.get("logged_in"):
+        storage.try_restore_session()
+        storage.flush_pending_browser_ops()
         auth.render_auth_page()
         st.stop()
 
@@ -66,9 +69,14 @@ def main() -> None:
         valid_session, refreshed_user = db.validate_session_token(token)
         if not valid_session or not refreshed_user:
             common.clear_session()
+            storage.queue_clear()
+            st.session_state["_skip_ls_restore"] = True
             common.set_flash("warning", "Your session expired or was signed out. Please sign in again.")
             st.rerun()
         st.session_state["user"] = refreshed_user
+
+    # Execute any queued localStorage save (e.g. right after login or password change)
+    storage.flush_pending_browser_ops()
 
     user = common.current_user()
     role = user.get("role", "staff")
@@ -126,6 +134,8 @@ def main() -> None:
                     username=user.get("username", ""),
                 )
                 common.clear_session()
+                storage.queue_clear()
+                st.session_state["_skip_ls_restore"] = True
                 st.rerun()
 
     common.show_flash()

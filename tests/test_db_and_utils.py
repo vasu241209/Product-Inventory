@@ -235,9 +235,15 @@ class InventoryBackendTests(unittest.TestCase):
         self.assertIn("bcrypt", info)
         self.assertIn("12", info)
 
-        # Session token stored hashed (raw token never stored)
-        tok1, _ = db.create_session_token(uid, remember=True)
-        tok2, _ = db.create_session_token(uid, remember=False)
+        # Session token default TTL is 3 hours (180 min)
+        from datetime import datetime, timezone
+        self.assertEqual(db.SESSION_DEFAULT_MINUTES, 180)
+        tok1, exp1 = db.create_session_token(uid, remember=True)
+        tok2, exp2 = db.create_session_token(uid, remember=False)
+        exp2_dt = datetime.strptime(exp2, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        delta_mins = (exp2_dt - datetime.now(timezone.utc)).total_seconds() / 60
+        self.assertTrue(175 <= delta_mins <= 181, f"Expected ~180 min TTL, got {delta_mins}")
+        self.assertIsNotNone(exp1)
         with db.get_db() as c:
             stored_hashes = [r[0] for r in c.execute("SELECT token_hash FROM user_sessions").fetchall()]
         self.assertNotIn(tok1, stored_hashes)
