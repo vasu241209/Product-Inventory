@@ -1,23 +1,24 @@
-"""Authentication screen (Login & Sign Up)."""
+"""Authentication screen (Login & Sign Up) with hashed session tokens and strength feedback."""
 
 from __future__ import annotations
 
 import streamlit as st
 
 import db
+import utils
 from ui import common
 
 
 def render_auth_page() -> None:
     """Render centered login / sign-up screen for unauthenticated visitors."""
-    left, center, right = st.columns([1, 1.35, 1])
+    _, center, _ = st.columns([1, 1.35, 1])
     with center:
         st.markdown(
             """
             <div style="text-align:center; padding: 1.5rem 0 0.75rem 0;">
                 <div style="font-size: 2.2rem;">📦</div>
                 <h1 style="margin: 0.25rem 0 0.15rem 0; font-size: 1.85rem;">StockFlow Inventory</h1>
-                <p style="color: #64748b; margin: 0; font-size: 0.95rem;">
+                <p style="opacity: 0.7; margin: 0; font-size: 0.95rem;">
                     Real-time inventory tracking, stock ledger &amp; analytics
                 </p>
             </div>
@@ -33,38 +34,52 @@ def render_auth_page() -> None:
             with st.form("login_form"):
                 username = st.text_input("Username", placeholder="Enter your username")
                 password = st.text_input("Password", type="password", placeholder="Enter your password")
+                remember = st.checkbox(
+                    f"Keep session active for {db.SESSION_REMEMBER_DAYS} days (otherwise {db.SESSION_DEFAULT_MINUTES} min)",
+                    value=False,
+                )
                 submitted = st.form_submit_button("Sign In", type="primary", width="stretch")
 
                 if submitted:
                     ok, user_info, msg = db.authenticate_user(username, password)
                     if ok and user_info:
+                        token, expires_at = db.create_session_token(
+                            int(user_info["id"]),
+                            remember=remember,
+                            device_label="Web Browser",
+                        )
+                        user_info["session_expires_at"] = expires_at
                         st.session_state["logged_in"] = True
                         st.session_state["user"] = user_info
+                        st.session_state["session_token"] = token
                         common.set_flash("success", f"Welcome back, {user_info['full_name']}!")
                         st.rerun()
                     else:
                         st.error(msg)
 
         with tab_signup:
-            st.caption("Password must be at least 8 characters with at least one letter and one number.")
-            with st.form("signup_form"):
-                full_name = st.text_input("Full Name", placeholder="e.g. Priya Sharma")
-                new_user = st.text_input("Username", placeholder="3–40 chars (letters, numbers, . _ -)")
-                new_pass = st.text_input("Password", type="password")
-                confirm_pass = st.text_input("Confirm Password", type="password")
-                signup_btn = st.form_submit_button("Create Account", width="stretch")
-
-                if signup_btn:
-                    if new_pass != confirm_pass:
-                        st.error("Passwords do not match.")
+            st.caption("Minimum 8 characters with at least one letter and one number.")
+            full_name = st.text_input("Full Name", placeholder="e.g. Priya Sharma", key="su_name")
+            new_user = st.text_input("Username", placeholder="3–40 chars (letters, numbers, . _ -)", key="su_user")
+            new_pass = st.text_input("Password", type="password", key="su_pass")
+            if new_pass:
+                score, label, tips = utils.password_strength(new_pass)
+                st.progress(score / 4, text=f"Password strength: **{label}**")
+                if tips and score < 4:
+                    st.caption("Tip: " + " · ".join(tips))
+            confirm_pass = st.text_input("Confirm Password", type="password", key="su_confirm")
+            if st.button("Create Account", type="primary", width="stretch", key="su_submit"):
+                if new_pass != confirm_pass:
+                    st.error("Passwords do not match.")
+                else:
+                    ok, msg = db.register_user(new_user, new_pass, full_name=full_name)
+                    if ok:
+                        st.success(msg)
                     else:
-                        ok, msg = db.register_user(new_user, new_pass, full_name=full_name)
-                        if ok:
-                            st.success(msg)
-                        else:
-                            st.error(msg)
+                        st.error(msg)
 
         st.caption(
-            "Security: Passwords are hashed with bcrypt, logins are protected with temporary "
-            "lockout after 5 failed attempts, and role-based access controls protect destructive actions."
+            "🔒 **Security:** Passwords are never stored in plain text — they are protected with "
+            "salted **bcrypt (cost 12)** one-way hashing. Session tokens are stored hashed in SQLite, "
+            "lock out after 5 failed attempts, and revoke instantly on logout or password change."
         )

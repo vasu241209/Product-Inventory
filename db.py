@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import os
 import re
+import secrets
 import sqlite3
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -19,10 +20,14 @@ import pandas as pd
 import utils
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "inventory.db"
+SCHEMA_VERSION = 3
 DEFAULT_CATEGORIES = ("Electronics", "Groceries", "Stationery", "Clothing", "Uncategorized")
 VALID_ROLES = ("admin", "staff")
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 5
+BCRYPT_ROUNDS = 12
+SESSION_DEFAULT_MINUTES = 30
+SESSION_REMEMBER_DAYS = 7
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -219,12 +224,49 @@ def init_db() -> None:
             """
         )
 
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                token_hash TEXT UNIQUE NOT NULL,
+                device_label TEXT NOT NULL DEFAULT 'Web Browser',
+                created_at TEXT NOT NULL DEFAULT '',
+                expires_at TEXT NOT NULL DEFAULT '',
+                last_used_at TEXT NOT NULL DEFAULT '',
+                is_revoked INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS security_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL DEFAULT '',
+                event_type TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+
         # Helpful indexes for dashboards & lookups
         conn.execute("CREATE INDEX IF NOT EXISTS idx_products_category ON products(category)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_products_sku_nocase ON products(sku COLLATE NOCASE)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_movements_product ON stock_movements(product_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_movements_created ON stock_movements(created_at DESC)")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_security_created ON security_events(created_at DESC)")
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def get_schema_version() -> int:
+    """Return the active database's PRAGMA user_version integer."""
+    with get_db() as conn:
+        return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
 
 def _log_movement(
@@ -270,9 +312,177 @@ def _log_movement(
 # Authentication & User Management
 # ---------------------------------------------------------------------------
 
+def _hash_token(token: str) -> str:
+    """One-way SHA-256 hash for opaque high-entropy session tokens."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _log_security_event(
+    conn: sqlite3.Connection,
+    username: str,
+    event_type: str,
+    details: str = "",
+) -> None:
+    conn.execute(
+        "INSERT INTO security_events (username, event_type, details, created_at) VALUES (?, ?, ?, ?)",
+        (username or "system", event_type, details.strip(), _utc_now_str()),
+    )
+
+
+def log_security_event(username: str, event_type: str, details: str = "") -> None:
+    """Public helper to record a security event (never pass raw passwords or tokens)."""
+    with get_db() as conn:
+        _log_security_event(conn, username, event_type, details)
+
+
+def get_security_events(limit: int = 300) -> pd.DataFrame:
+    """Return recent security/login audit events."""
+    with get_db() as conn:
+        return pd.read_sql_query(
+            """
+            SELECT id, created_at, username, event_type, details
+            FROM security_events
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            conn,
+            params=(int(limit),),
+        )
+
+
 def hash_password(password: str) -> str:
-    """Hash a password with bcrypt."""
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    """Hash a password with salted bcrypt (cost factor 12)."""
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=BCRYPT_ROUNDS)).decode("utf-8")
+
+
+def get_password_hash_info(user_id: int) -> str:
+    """Return a human-readable summary of a user's stored password hash algorithm."""
+    with get_db() as conn:
+        row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (int(user_id),)).fetchone()
+    if row is None:
+        return "Unknown"
+    stored = row["password_hash"] or ""
+    if stored.startswith(("$2a$", "$2b$", "$2y$")):
+        parts = stored.split("$")
+        cost = parts[2] if len(parts) > 2 else "?"
+        return f"bcrypt (cost {cost}, salted)"
+    if _SHA256_RE.fullmatch(stored.lower()):
+        return "Legacy SHA-256 (upgrades to bcrypt on next sign-in)"
+    return "Unknown format"
+
+
+def create_session_token(
+    user_id: int,
+    *,
+    remember: bool = False,
+    device_label: str = "Web Browser",
+) -> tuple[str, str]:
+    """Create a CSPRNG session token; store only its SHA-256 hash in SQLite.
+
+    Returns (raw_token, expires_at_utc_str).
+    """
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = _hash_token(raw_token)
+    now = _utc_now()
+    delta = timedelta(days=SESSION_REMEMBER_DAYS) if remember else timedelta(minutes=SESSION_DEFAULT_MINUTES)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    exp_str = (now + delta).strftime("%Y-%m-%d %H:%M:%S")
+
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO user_sessions (user_id, token_hash, device_label, created_at, expires_at, last_used_at, is_revoked)
+            VALUES (?, ?, ?, ?, ?, ?, 0)
+            """,
+            (int(user_id), token_hash, device_label[:60], now_str, exp_str, now_str),
+        )
+    return raw_token, exp_str
+
+
+def validate_session_token(raw_token: str | None) -> tuple[bool, dict[str, Any] | None]:
+    """Validate an opaque session token and refresh its last_used_at timestamp."""
+    if not raw_token:
+        return False, None
+    token_hash = _hash_token(raw_token)
+    now = _utc_now()
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT s.id AS session_id, s.expires_at, s.is_revoked,
+                   u.id, u.username, u.full_name, u.role, u.is_active
+            FROM user_sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = ?
+            """,
+            (token_hash,),
+        ).fetchone()
+        if row is None or row["is_revoked"] or not row["is_active"]:
+            return False, None
+        expires = _parse_utc(row["expires_at"])
+        if expires is None or expires <= now:
+            conn.execute("UPDATE user_sessions SET is_revoked = 1 WHERE id = ?", (row["session_id"],))
+            return False, None
+        conn.execute(
+            "UPDATE user_sessions SET last_used_at = ? WHERE id = ?",
+            (now.strftime("%Y-%m-%d %H:%M:%S"), row["session_id"]),
+        )
+        return True, {
+            "id": int(row["id"]),
+            "username": row["username"],
+            "full_name": row["full_name"] or row["username"],
+            "role": row["role"],
+            "session_expires_at": row["expires_at"],
+        }
+
+
+def revoke_session_token(raw_token: str | None, username: str = "") -> None:
+    """Revoke a single session token (e.g., on logout)."""
+    if not raw_token:
+        return
+    token_hash = _hash_token(raw_token)
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE user_sessions SET is_revoked = 1 WHERE token_hash = ? AND is_revoked = 0",
+            (token_hash,),
+        )
+        if cur.rowcount and username:
+            _log_security_event(conn, username, "LOGOUT", "Signed out and revoked session token")
+
+
+def revoke_user_sessions(user_id: int, *, actor: str = "system", except_token: str | None = None) -> int:
+    """Revoke all active sessions for a user (optionally keeping one current token)."""
+    with get_db() as conn:
+        if except_token:
+            cur = conn.execute(
+                "UPDATE user_sessions SET is_revoked = 1 WHERE user_id = ? AND is_revoked = 0 AND token_hash != ?",
+                (int(user_id), _hash_token(except_token)),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE user_sessions SET is_revoked = 1 WHERE user_id = ? AND is_revoked = 0",
+                (int(user_id),),
+            )
+        if cur.rowcount:
+            user_row = conn.execute("SELECT username FROM users WHERE id = ?", (int(user_id),)).fetchone()
+            uname = user_row["username"] if user_row else str(user_id)
+            _log_security_event(conn, actor, "SESSION_REVOKED", f"Revoked {cur.rowcount} session(s) for '{uname}'")
+        return int(cur.rowcount)
+
+
+def get_user_sessions(user_id: int) -> pd.DataFrame:
+    """Return active (non-revoked, unexpired) sessions for a user."""
+    now_str = _utc_now_str()
+    with get_db() as conn:
+        return pd.read_sql_query(
+            """
+            SELECT id, device_label, created_at, last_used_at, expires_at
+            FROM user_sessions
+            WHERE user_id = ? AND is_revoked = 0 AND expires_at > ?
+            ORDER BY last_used_at DESC
+            """,
+            conn,
+            params=(int(user_id), now_str),
+        )
 
 
 def _verify_password_hash(password: str, stored_hash: str) -> tuple[bool, bool]:
@@ -331,6 +541,7 @@ def register_user(
                 """,
                 (cleaned_user, pw_hash, display_name, assigned_role, _utc_now_str()),
             )
+            _log_security_event(conn, cleaned_user, "REGISTER", f"Created account with role '{assigned_role}'")
         return True, f"Account '{cleaned_user}' created ({assigned_role}). You can now sign in."
     except sqlite3.IntegrityError:
         return False, f"Username '{cleaned_user}' is already taken."
@@ -360,11 +571,13 @@ def authenticate_user(username: str, password: str) -> tuple[bool, dict[str, Any
             return False, None, "Invalid username or password."
 
         if not row["is_active"]:
+            _log_security_event(conn, row["username"], "LOGIN_FAILED", "Deactivated account attempt")
             return False, None, "This account is deactivated. Contact an administrator."
 
         locked_until = _parse_utc(row["locked_until"])
         if locked_until and locked_until > now:
             remaining = max(1, int((locked_until - now).total_seconds() // 60) + 1)
+            _log_security_event(conn, row["username"], "LOGIN_BLOCKED", f"Account locked ({remaining} min left)")
             return False, None, f"Account temporarily locked due to failed attempts. Try again in {remaining} min."
 
         is_valid, needs_upgrade = _verify_password_hash(password, row["password_hash"])
@@ -376,11 +589,13 @@ def authenticate_user(username: str, password: str) -> tuple[bool, dict[str, Any
                     "UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?",
                     (attempts, lock_ts, row["id"]),
                 )
+                _log_security_event(conn, row["username"], "ACCOUNT_LOCKED", f"Locked for {LOCKOUT_MINUTES} min after {attempts} failures")
                 return False, None, f"Too many failed attempts. Account locked for {LOCKOUT_MINUTES} minutes."
             conn.execute(
                 "UPDATE users SET failed_attempts = ? WHERE id = ?",
                 (attempts, row["id"]),
             )
+            _log_security_event(conn, row["username"], "LOGIN_FAILED", f"Invalid password (attempt {attempts}/{MAX_FAILED_ATTEMPTS})")
             return False, None, "Invalid username or password."
 
         # Successful login: reset lockout counters, update timestamp, upgrade legacy hash
@@ -393,6 +608,8 @@ def authenticate_user(username: str, password: str) -> tuple[bool, dict[str, Any
             """,
             (new_hash, _utc_now_str(), row["id"]),
         )
+        upgrade_note = " (upgraded legacy hash to bcrypt)" if needs_upgrade else ""
+        _log_security_event(conn, row["username"], "LOGIN_SUCCESS", f"Signed in{upgrade_note}")
 
         user_info = {
             "id": int(row["id"]),
@@ -423,38 +640,47 @@ def get_all_users() -> pd.DataFrame:
 
 
 def change_password(user_id: int, current_password: str, new_password: str) -> tuple[bool, str]:
-    """Allow a user to change their own password after verifying the current one."""
+    """Allow a user to change their own password, blocking reuse and revoking old sessions."""
     ok, msg = utils.validate_password(new_password)
     if not ok:
         return False, msg
 
     with get_db() as conn:
-        row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+        row = conn.execute("SELECT username, password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
         if row is None:
             return False, "User not found."
         valid, _ = _verify_password_hash(current_password, row["password_hash"])
         if not valid:
+            _log_security_event(conn, row["username"], "PASSWORD_CHANGE_FAILED", "Incorrect current password")
             return False, "Current password is incorrect."
+        same_as_old, _ = _verify_password_hash(new_password, row["password_hash"])
+        if same_as_old:
+            return False, "New password must be different from your current password."
         conn.execute(
             "UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = NULL WHERE id = ?",
             (hash_password(new_password), user_id),
         )
-    return True, "Password updated successfully."
+        conn.execute("UPDATE user_sessions SET is_revoked = 1 WHERE user_id = ? AND is_revoked = 0", (user_id,))
+        _log_security_event(conn, row["username"], "PASSWORD_CHANGED", "Password updated; previous sessions revoked")
+    return True, "Password updated successfully. Previous sessions have been revoked."
 
 
-def admin_reset_password(user_id: int, new_password: str) -> tuple[bool, str]:
-    """Admin password reset for any user."""
+def admin_reset_password(user_id: int, new_password: str, actor: str = "admin") -> tuple[bool, str]:
+    """Admin password reset for any user; revokes all their active sessions."""
     ok, msg = utils.validate_password(new_password)
     if not ok:
         return False, msg
     with get_db() as conn:
-        cur = conn.execute(
+        row = conn.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row is None:
+            return False, "User not found."
+        conn.execute(
             "UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = NULL WHERE id = ?",
             (hash_password(new_password), user_id),
         )
-        if cur.rowcount == 0:
-            return False, "User not found."
-    return True, "Password reset successfully."
+        conn.execute("UPDATE user_sessions SET is_revoked = 1 WHERE user_id = ? AND is_revoked = 0", (user_id,))
+        _log_security_event(conn, actor, "PASSWORD_RESET", f"Reset password and revoked sessions for '{row['username']}'")
+    return True, "Password reset successfully. User's active sessions have been revoked."
 
 
 def update_user_role_or_status(

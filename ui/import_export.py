@@ -105,11 +105,12 @@ def render_import_export_page(df: pd.DataFrame) -> None:
             if common.is_admin():
                 st.caption("Generates a consistent point-in-time snapshot using SQLite's online backup API.")
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-                if st.button("Prepare Backup Snapshot", width="stretch"):
+                if st.button("Prepare Standard Backup (.db)", width="stretch"):
                     st.session_state["_db_backup"] = (
                         f"inventory_backup_{stamp}.db",
                         db.create_database_backup_bytes(),
                     )
+                    db.log_security_event(actor, "BACKUP_CREATED", "Prepared unencrypted SQLite backup")
                 backup = st.session_state.get("_db_backup")
                 if backup:
                     fname, payload = backup
@@ -120,5 +121,34 @@ def render_import_export_page(df: pd.DataFrame) -> None:
                         mime="application/octet-stream",
                         width="stretch",
                     )
+
+                st.divider()
+                st.caption("🔒 **Encrypted Backup (PBKDF2-HMAC-SHA256 + Fernet)**")
+                if utils.has_cryptography():
+                    with st.form("enc_backup_form"):
+                        enc_pw = st.text_input("Backup Passphrase (min 8 chars)", type="password")
+                        if st.form_submit_button("Prepare Encrypted Backup (.enc)", width="stretch"):
+                            if len(enc_pw) < 8:
+                                st.error("Passphrase must be at least 8 characters long.")
+                            else:
+                                raw_db = db.create_database_backup_bytes()
+                                encrypted = utils.encrypt_bytes_with_passphrase(raw_db, enc_pw)
+                                st.session_state["_db_enc_backup"] = (
+                                    f"inventory_backup_{stamp}.db.enc",
+                                    encrypted,
+                                )
+                                db.log_security_event(actor, "BACKUP_CREATED", "Prepared encrypted SQLite backup")
+                    enc_backup = st.session_state.get("_db_enc_backup")
+                    if enc_backup:
+                        ename, epayload = enc_backup
+                        st.download_button(
+                            f"⬇️ Download {ename}",
+                            data=epayload,
+                            file_name=ename,
+                            mime="application/octet-stream",
+                            width="stretch",
+                        )
+                else:
+                    st.info("Install `cryptography` (`pip install cryptography`) to enable password-protected `.db.enc` backups.")
             else:
                 st.warning("Only **admin** accounts can download raw database backups.")

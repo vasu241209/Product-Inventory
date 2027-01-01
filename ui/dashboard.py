@@ -121,7 +121,9 @@ def render_dashboard(df: pd.DataFrame) -> None:
         fig.update_layout(
             barmode="group",
             height=340,
-            margin=dict(l=10, r=10, t=20, b=10),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            margin=dict(l=10, r=10, t=24, b=10),
             xaxis_title="",
             yaxis_title="Units",
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
@@ -142,9 +144,15 @@ def render_dashboard(df: pd.DataFrame) -> None:
             hole=0.48,
             color_discrete_sequence=px.colors.qualitative.Safe,
         )
-        fig_pie.update_traces(textposition="inside", textinfo="percent+label")
+        fig_pie.update_traces(
+            textposition="inside",
+            textinfo="percent+label",
+            textfont=dict(color="#ffffff", size=12),
+        )
         fig_pie.update_layout(
             height=340,
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
             margin=dict(l=10, r=10, t=20, b=10),
             showlegend=False,
         )
@@ -188,6 +196,8 @@ def render_dashboard(df: pd.DataFrame) -> None:
                     )
                     fig_mv.update_layout(
                         height=300,
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        plot_bgcolor="rgba(0,0,0,0)",
                         margin=dict(l=10, r=10, t=20, b=10),
                         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
                     )

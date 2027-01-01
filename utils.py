@@ -57,6 +57,75 @@ def validate_password(password: str) -> tuple[bool, str]:
     return True, ""
 
 
+def password_strength(password: str) -> tuple[int, str, list[str]]:
+    """Evaluate password strength on a 0-4 scale with actionable hints."""
+    if not password:
+        return 0, "Empty", ["Enter at least 8 characters."]
+    score = 0
+    tips: list[str] = []
+    if len(password) >= 8:
+        score += 1
+    else:
+        tips.append("At least 8 characters")
+    if len(password) >= 12:
+        score += 1
+    if re.search(r"[A-Z]", password) and re.search(r"[a-z]", password):
+        score += 1
+    else:
+        tips.append("Mix uppercase and lowercase letters")
+    if re.search(r"\d", password) and re.search(r"[^A-Za-z0-9]", password):
+        score += 1
+    elif not re.search(r"\d", password):
+        tips.append("Include a number")
+    else:
+        tips.append("Add a symbol (e.g. ! @ #) for maximum strength")
+
+    labels = {0: "Very Weak", 1: "Weak", 2: "Fair", 3: "Strong", 4: "Very Strong"}
+    return min(score, 4), labels[min(score, 4)], tips
+
+
+def has_cryptography() -> bool:
+    """Return True if the optional `cryptography` package is available for encrypted backups."""
+    import importlib.util
+    return importlib.util.find_spec("cryptography") is not None
+
+
+def _derive_fernet_key(passphrase: str, salt: bytes) -> bytes:
+    """Derive a Fernet key from a passphrase using PBKDF2-HMAC-SHA256 (600,000 iterations)."""
+    import base64
+    import hashlib
+    derived = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, 600_000, dklen=32)
+    return base64.urlsafe_b64encode(derived)
+
+
+def encrypt_bytes_with_passphrase(data: bytes, passphrase: str) -> bytes:
+    """Encrypt bytes with PBKDF2-HMAC-SHA256 + Fernet (AES-128-CBC + HMAC-SHA256).
+
+    File format: b'SFENC1' + 16-byte salt + Fernet token.
+    """
+    import os
+    from cryptography.fernet import Fernet
+
+    if not passphrase or len(passphrase) < 8:
+        raise ValueError("Encryption passphrase must be at least 8 characters long.")
+    salt = os.urandom(16)
+    key = _derive_fernet_key(passphrase, salt)
+    token = Fernet(key).encrypt(data)
+    return b"SFENC1" + salt + token
+
+
+def decrypt_bytes_with_passphrase(payload: bytes, passphrase: str) -> bytes:
+    """Decrypt a backup created by encrypt_bytes_with_passphrase()."""
+    from cryptography.fernet import Fernet
+
+    if not payload.startswith(b"SFENC1") or len(payload) < 22:
+        raise ValueError("Invalid encrypted backup format.")
+    salt = payload[6:22]
+    token = payload[22:]
+    key = _derive_fernet_key(passphrase, salt)
+    return Fernet(key).decrypt(token)
+
+
 def validate_product_fields(
     sku: str,
     name: str,

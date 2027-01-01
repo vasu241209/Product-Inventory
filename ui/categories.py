@@ -125,7 +125,7 @@ def render_categories_page() -> None:
             with a1:
                 st.markdown(
                     f"**{cat['name']}** · {cat['product_count']} SKU(s), {cat['total_units']} units  \n"
-                    f"<span style='color:#64748b;font-size:0.82rem;'>{cat['description'] or 'No description'}</span>",
+                    f"<span style='opacity:0.7;font-size:0.82rem;'>{cat['description'] or 'No description'}</span>",
                     unsafe_allow_html=True,
                 )
             with a2:

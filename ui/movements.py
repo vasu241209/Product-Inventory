@@ -203,7 +203,7 @@ def render_movements_page(df: pd.DataFrame) -> None:
                 st.markdown(
                     f"Movement **#{mv['id']}** · `{mv['sku']}` · **{mv['movement_type']}** "
                     f"(Δ `{int(mv['quantity_change']):+d}`)  \n"
-                    f"<span style='color:#64748b;font-size:0.82rem;'>Note: {mv['reason'] or '—'}</span>",
+                    f"<span style='opacity:0.7;font-size:0.82rem;'>Note: {mv['reason'] or '—'}</span>",
                     unsafe_allow_html=True,
                 )
             with a2:

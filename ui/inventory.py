@@ -351,7 +351,7 @@ def render_inventory_page(df: pd.DataFrame, categories: list[str] | None = None)
                 st.markdown(
                     f"**{selected_product['name']}** (`{selected_product['sku']}`) &nbsp;"
                     f'<span class="status-pill {st_cls}">{selected_product["status"]}</span>  \n'
-                    f"<span style='color:#64748b;font-size:0.82rem;'>"
+                    f"<span style='opacity:0.7;font-size:0.82rem;'>"
                     f"{selected_product['quantity']} {selected_product['unit']} on hand · "
                     f"{utils.format_currency(selected_product['price'])} / {selected_product['unit']}"
                     f"</span>",

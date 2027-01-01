@@ -27,10 +27,19 @@ st.set_page_config(
 
 
 @st.cache_resource
-def _bootstrap_db() -> bool:
-    """Run schema initialization and migrations once per server process."""
+def _bootstrap_db(schema_version: int) -> bool:
+    """Run schema initialization and migrations once per schema version."""
+    del schema_version
     db.init_db()
     return True
+
+
+def _ensure_db_ready() -> None:
+    """Ensure migrations run automatically even after hot-reloads or DB swaps."""
+    _bootstrap_db(db.SCHEMA_VERSION)
+    if db.get_schema_version() < db.SCHEMA_VERSION:
+        db.init_db()
+        st.cache_data.clear()
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -44,12 +53,22 @@ def _load_categories() -> list[str]:
 
 
 def main() -> None:
-    _bootstrap_db()
+    _ensure_db_ready()
     common.inject_styles()
 
     if not st.session_state.get("logged_in"):
         auth.render_auth_page()
         st.stop()
+
+    # Validate opaque DB-backed session token on every rerun (enforces expiry & revocation)
+    token = st.session_state.get("session_token")
+    if token:
+        valid_session, refreshed_user = db.validate_session_token(token)
+        if not valid_session or not refreshed_user:
+            common.clear_session()
+            common.set_flash("warning", "Your session expired or was signed out. Please sign in again.")
+            st.rerun()
+        st.session_state["user"] = refreshed_user
 
     user = common.current_user()
     role = user.get("role", "staff")
@@ -102,6 +121,10 @@ def main() -> None:
                 st.rerun()
         with col_l:
             if st.button("🚪 Logout", width="stretch"):
+                db.revoke_session_token(
+                    st.session_state.get("session_token"),
+                    username=user.get("username", ""),
+                )
                 common.clear_session()
                 st.rerun()
 

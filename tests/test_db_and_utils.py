@@ -224,6 +224,48 @@ class InventoryBackendTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(int(db.get_product_by_id(pid)["quantity"]), 10)
 
+    def test_session_tokens_revocation_and_security_events(self) -> None:
+        db.register_user("secuser", "StrongPass1!", full_name="Sec User")
+        ok, user, _ = db.authenticate_user("secuser", "StrongPass1!")
+        self.assertTrue(ok)
+        uid = int(user["id"])
+
+        # Password hash uses bcrypt cost 12
+        info = db.get_password_hash_info(uid)
+        self.assertIn("bcrypt", info)
+        self.assertIn("12", info)
+
+        # Session token stored hashed (raw token never stored)
+        tok1, _ = db.create_session_token(uid, remember=True)
+        tok2, _ = db.create_session_token(uid, remember=False)
+        with db.get_db() as c:
+            stored_hashes = [r[0] for r in c.execute("SELECT token_hash FROM user_sessions").fetchall()]
+        self.assertNotIn(tok1, stored_hashes)
+        self.assertTrue(db.validate_session_token(tok1)[0])
+        self.assertEqual(len(db.get_user_sessions(uid)), 2)
+
+        # Revoke all except tok1
+        self.assertEqual(db.revoke_user_sessions(uid, actor="secuser", except_token=tok1), 1)
+        self.assertTrue(db.validate_session_token(tok1)[0])
+        self.assertFalse(db.validate_session_token(tok2)[0])
+
+        # Password reuse rejected; real change revokes remaining sessions
+        self.assertFalse(db.change_password(uid, "StrongPass1!", "StrongPass1!")[0])
+        self.assertTrue(db.change_password(uid, "StrongPass1!", "NewStrong2!")[0])
+        self.assertFalse(db.validate_session_token(tok1)[0])
+
+        # Security audit log recorded events without leaking passwords
+        events = db.get_security_events()
+        types = set(events["event_type"].tolist())
+        self.assertTrue({"REGISTER", "LOGIN_SUCCESS", "SESSION_REVOKED", "PASSWORD_CHANGED"}.issubset(types))
+        self.assertNotIn("StrongPass1!", events["details"].str.cat())
+        self.assertNotIn("NewStrong2!", events["details"].str.cat())
+
+    def test_password_strength_scoring(self) -> None:
+        self.assertEqual(utils.password_strength("")[0], 0)
+        self.assertLessEqual(utils.password_strength("abc123")[0], 2)
+        self.assertEqual(utils.password_strength("Ultra$ecure99!")[0], 4)
+
 
 if __name__ == "__main__":
     unittest.main()
